@@ -17,6 +17,7 @@ import imagehash
 from PIL import Image
 
 from db import connect
+from progress import ProgressReporter
 
 TIME_WINDOW_SECONDS = 5
 HASH_DISTANCE_THRESHOLD = 8  # out of 64 bits for a default 8x8 phash
@@ -37,17 +38,21 @@ def compute_phashes(conn: sqlite3.Connection) -> None:
         "SELECT file_hash, path FROM photos WHERE phash IS NULL"
     ).fetchall()
     print(f"Computing perceptual hashes for {len(rows)} photos without one")
+    failed = 0
+    progress = ProgressReporter("Perceptual hashing", len(rows))
     for i, (file_hash, path) in enumerate(rows, 1):
         try:
             with Image.open(path) as img:
                 ph = str(imagehash.phash(img))
         except Exception as e:
             print(f"  warning: phash failed for {path}: {e}")
+            failed += 1
+            progress.update(i, f"{failed} failed")
             continue
         cur.execute("UPDATE photos SET phash = ? WHERE file_hash = ?", (ph, file_hash))
+        progress.update(i, f"{failed} failed")
         if i % 100 == 0 or i == len(rows):
             conn.commit()
-            print(f"  {i}/{len(rows)} hashed")
     conn.commit()
 
 
@@ -84,6 +89,7 @@ def group_moments(conn: sqlite3.Connection) -> None:
     print(f"Clustering {len(records)} photos with valid datetime+phash into moments")
 
     uf = UnionFind([r[0] for r in records])
+    compare_progress = ProgressReporter("Comparing burst candidates", len(records))
 
     # sliding window: compare each photo to nearby-in-time ones only (records are sorted)
     for i in range(len(records)):
@@ -95,16 +101,23 @@ def group_moments(conn: sqlite3.Connection) -> None:
                 break  # sorted by time, no need to look further
             if (hi_phash - hj_phash) <= HASH_DISTANCE_THRESHOLD:
                 uf.union(hi_hash, hj_hash)
+        compare_progress.update(i + 1)
 
     groups: dict[str, list[str]] = {}
-    for file_hash, _, _ in records:
+    assignment_progress = ProgressReporter("Assigning moment groups", len(records))
+    for i, (file_hash, _, _) in enumerate(records, 1):
         root = uf.find(file_hash)
         groups.setdefault(root, []).append(file_hash)
+        assignment_progress.update(i)
 
     moment_id = 0
     multi_photo_moments = 0
+    save_progress = ProgressReporter("Saving moment groups", len(records))
+    saved_photos = 0
     for root, members in groups.items():
         if len(members) < 2:
+            saved_photos += len(members)
+            save_progress.update(saved_photos, f"{multi_photo_moments} moments")
             continue  # singletons get no moment_group_id (nothing to dedupe)
         moment_id += 1
         multi_photo_moments += 1
@@ -113,6 +126,8 @@ def group_moments(conn: sqlite3.Connection) -> None:
                 "UPDATE photos SET moment_group_id = ? WHERE file_hash = ?",
                 (moment_id, file_hash),
             )
+            saved_photos += 1
+            save_progress.update(saved_photos, f"{multi_photo_moments} moments")
     conn.commit()
 
     total = len(records)

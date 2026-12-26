@@ -126,7 +126,7 @@ button, so you work through the app screen by screen rather than watching one lo
 
 ```
 Setup:          import → burst/duplicate detection → quality scoring
-                → Qwen3-VL understanding → shortlist
+                → Qwen2.5-VL understanding → shortlist
 Storyboard:     spread layout planning
 People:         face detection → people clustering
 Spread Editor:  intelligent cropping → render spreads
@@ -159,11 +159,11 @@ spreads are stale and tells you to re-render before it will let you export.
 | Import | Ingests photos, extracts EXIF | Pillow |
 | Burst/duplicate detection | Groups near-identical shots taken in a short window | ImageHash (perceptual hashing) |
 | Quality scoring | Ranks shots within a burst by sharpness/exposure | OpenCV |
-| Scene understanding | Judges album-worthiness, tags each shot's event/moment | **Qwen3-VL** (local, via `llama.cpp`'s `llama-server`) |
+| Scene understanding | Judges album-worthiness, tags each shot's event/moment | **Qwen2.5-VL 3B** (local, via `llama.cpp`'s `llama-server`) |
 | Face detection + clustering | Detects faces, groups them into people | **InsightFace** (`buffalo_l` model pack) |
 | Layout + cropping | Assigns spread layouts, computes a face-safe crop region (never crops into a detected face) | Custom layout grammar + Pillow |
 | Rendering | Contain-fits each photo into its slot (preserves its aspect ratio, no forced crop-to-fill) and composites final spread images | Pillow |
-| Conversational editing | Turns a plain-English instruction into slot-swap proposals | Qwen3-VL (text-only prompt against the same `llama-server`) |
+| Conversational editing | Turns a plain-English instruction into slot-swap proposals | Qwen2.5-VL 3B (text-only prompt against the same `llama-server`) |
 | Web UI | Single-process local app, five screens | Python stdlib `http.server` (no framework) |
 | PDF export | Preflight checks + multi-page PDF assembly | Pillow |
 
@@ -192,8 +192,8 @@ environment variables if you'd rather keep them elsewhere.
 
 | Model | Used for | Where to get it | Expected path |
 |---|---|---|---|
-| Qwen3-VL 8B Instruct (GGUF, Q4_K_M) + its mmproj file (Q8_0) | Scene understanding, conversational editing | Search "Qwen3-VL 8B Instruct GGUF" on Hugging Face (multiple community GGUF conversions exist) | `models/qwen3-vl/Qwen3VL-8B-Instruct-Q4_K_M.gguf` and `models/qwen3-vl/mmproj-Qwen3VL-8B-Instruct-Q8_0.gguf`, or set `ALBUM_STUDIO_QWEN_MODEL`/`ALBUM_STUDIO_QWEN_MMPROJ` |
-| `llama.cpp`'s `llama-server` executable | Serves the Qwen3-VL model locally over HTTP | Build or download a release from https://github.com/ggml-org/llama.cpp | `models/llama-cpp/server/llama-server.exe`, or set `ALBUM_STUDIO_LLAMA_SERVER` |
+| Qwen2.5-VL 3B Instruct (GGUF, Q4_K_M) + matching mmproj (F16) | Scene understanding, conversational editing | Search "Qwen2.5-VL 3B Instruct GGUF" on Hugging Face | Model default: `E:\models\Qwen2.5-VL-3B-Instruct-mmproj-f16.gguf\Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf`; mmproj default: `E:\models\Qwen2.5-VL-3B-Instruct-mmproj-f16.gguf\Qwen2.5-VL-3B-Instruct-mmproj-f16.gguf`. Override with `ALBUM_STUDIO_QWEN_MODEL`/`ALBUM_STUDIO_QWEN_MMPROJ`. Server context defaults to 2048 tokens (`ALBUM_STUDIO_QWEN_CONTEXT_SIZE`); GPU offload defaults to 12 layers (`ALBUM_STUDIO_QWEN_GPU_LAYERS`) |
+| `llama.cpp`'s CUDA-enabled `llama-server` executable | Serves the Qwen2.5-VL model locally over HTTP with GPU offload | Built from https://github.com/ggml-org/llama.cpp with CUDA for the GTX 1650 | `E:\Repository\llama.cpp\build-cuda\bin\Release\llama-server.exe`, or set `ALBUM_STUDIO_LLAMA_SERVER` |
 | InsightFace `buffalo_l` | Face detection + embeddings for people clustering | Auto-downloads on first run via the `insightface` Python package (needs internet the first time only) | `models/insightface/` (created automatically) |
 
 `models/siglip2` (SigLIP2) was downloaded during early planning as a candidate for
@@ -202,6 +202,31 @@ detection currently uses perceptual hashing instead. You don't need it.
 
 Pick a GGUF quantization that fits your GPU/CPU memory; Q4_K_M is what this project was
 built and tested against, as a reasonable quality/size tradeoff.
+
+### Qwen runtime and progress
+
+Qwen analyzes candidates one photo at a time. It selects the highest-quality photo in
+each detected moment plus every photo not assigned to a moment, so projects with many
+singletons can still send nearly every photo through the model. This is the slowest
+pipeline stage.
+
+As a rough hardware-specific reference, a Qwen2.5-VL 3B Q4_K_M run on a 4 GB GTX 1650
+processed its first 50 candidates in about 15 minutes, including model startup. Image
+complexity, GPU load, and server startup affect the rate; several hundred candidates can
+take hours. Use the live stage progress and ETA in the app for the current run. ETA is an
+estimate and can change as more photos are processed.
+
+For a small inference check, run the Qwen stage with `--limit 5`:
+
+```bash
+.venv\Scripts\python.exe src\qwen_stage.py --db cache\project_full.db --limit 5
+```
+
+This only analyzes five candidates; it is not a full album run. Reducing the candidate set
+can save time but may omit unique moments or useful photos. Lowering image resolution can
+also speed up vision processing at some cost to detail. More GPU layers are not always
+faster and may exceed available VRAM; change `ALBUM_STUDIO_QWEN_GPU_LAYERS` cautiously and
+test on a small run.
 
 ### 3. Run the pipeline on your photos
 
@@ -223,7 +248,7 @@ or from any shell:
 This opens `http://127.0.0.1:8000/` in your browser at the Setup screen. Use "Choose
 Folder…" to pick your event's photo folder (opens a native OS dialog), choose a print size
 and orientation from the dropdowns, then start the Setup-stage buttons in order (Import →
-Burst → Quality → Qwen3-VL → Shortlist). No AI model loads until the Qwen3-VL stage
+Burst → Quality → Qwen2.5-VL → Shortlist). No AI model loads until the Qwen2.5-VL stage
 actually runs, or you open the conversational-editing chat.
 
 Each stage is also runnable standalone from the CLI (`python src/import_stage.py --help`,
@@ -259,6 +284,8 @@ Start button (a screen is greyed out in the step bar until its data exists):
 
 Only one stage can run at a time; if a Start button is disabled, another stage is already
 running (its badge and log are visible on whichever screen it belongs to — Pause stops it).
+Each running stage card also shows processed/total, remaining work, elapsed time, and an
+estimated time to completion. Export reports preflight/page progress in its status area.
 
 ## Project structure
 
@@ -275,7 +302,8 @@ src/                   All application code (stdlib http.server web app + pipeli
   shortlist_stage.py, spread_stage.py, face_stage.py, person_cluster_stage.py,
   crop_stage.py, render_stage.py, export_pdf.py
                           The pipeline stages, each also runnable standalone
-  conversation_stage.py  Qwen3-VL prompt building + op validation for chat editing
+  progress.py             Shared progress counts, elapsed-time, ETA reporting
+  conversation_stage.py  Qwen-VL prompt building + op validation for chat editing
   layout_geometry.py, style_stage.py
                           Layout grammar and design styles
   db.py                  SQLite schema/connection helper
@@ -342,6 +370,6 @@ full text. In plain terms:
 
 ## Acknowledgments
 
-Built on [Qwen3-VL](https://github.com/QwenLM/Qwen3-VL), [llama.cpp](https://github.com/ggml-org/llama.cpp),
+Built on [Qwen2.5-VL](https://github.com/QwenLM/Qwen2.5-VL), [llama.cpp](https://github.com/ggml-org/llama.cpp),
 [InsightFace](https://github.com/deepinsight/insightface), and Pillow/OpenCV/ImageHash.
 Implementation assisted by [Claude Code](https://claude.com/claude-code).

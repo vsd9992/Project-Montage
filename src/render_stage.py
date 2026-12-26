@@ -16,6 +16,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from db import connect
 from layout_geometry import DEFAULT_ORIENTATION, DEFAULT_SIZE, get_geometry
+from progress import ProgressReporter
 from style_stage import DEFAULT_STYLE, get_style
 
 JPEG_QUALITY = 92
@@ -111,12 +112,14 @@ def run(db_path: str, spreads_path: str, crops_path: str, out_dir: str, limit: i
     if limit:
         spread_numbers = spread_numbers[:limit]
 
-    for n in spread_numbers:
+    progress = ProgressReporter("Rendering spreads", len(spread_numbers), "spreads")
+    for i, n in enumerate(spread_numbers, 1):
         spread = spreads[n]
         canvas = render_spread(conn, spread, crops.get(n, {}), geometry, style_name)
         out_path = os.path.join(out_dir, f"spread_{n:03d}_{spread['layout']}.jpg")
         canvas.save(out_path, "JPEG", quality=JPEG_QUALITY)
         print(f"Rendered spread {n} ({spread['layout']}, {spread['event']}) -> {out_path}")
+        progress.update(i)
 
     conn.close()
     print(f"\nRendered {len(spread_numbers)} spreads to {out_dir}")

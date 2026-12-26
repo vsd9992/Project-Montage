@@ -32,8 +32,8 @@ CREATE TABLE IF NOT EXISTS photos (
     duplicate_group_id  INTEGER,
     moment_group_id     INTEGER,
     ai_description      TEXT,
-    event_tag           TEXT,              -- Qwen3-VL scene/event classification, free text
-    album_value         REAL,              -- Qwen3-VL judged album-worthiness, 1-10
+    event_tag           TEXT,              -- Qwen-VL scene/event classification, free text
+    album_value         REAL,              -- Qwen-VL judged album-worthiness, 1-10
     is_qwen_candidate   INTEGER DEFAULT 0, -- 1 if selected to run through Qwen (best-per-moment + singles)
     selection_score     REAL,
     is_duplicate        INTEGER NOT NULL DEFAULT 0  -- user-marked duplicate; excluded from swap candidates

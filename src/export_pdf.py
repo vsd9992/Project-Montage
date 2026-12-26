@@ -19,10 +19,12 @@ feature yet (flagged in layout_geometry.py as provisional).
 import argparse
 import json
 import os
+from collections.abc import Callable
 
 from PIL import Image
 
 from layout_geometry import DEFAULT_ORIENTATION, DEFAULT_SIZE, get_geometry
+from progress import ProgressReporter
 
 MIN_DPI = 250  # below this, print quality is visibly soft; 300 is the design target
 
@@ -47,28 +49,44 @@ def preflight_check(image_path: str, geometry) -> dict:
 
 
 def run_preflight(rendered_dir: str, spreads_path: str, size: str = DEFAULT_SIZE,
-                   orientation: str = DEFAULT_ORIENTATION) -> list[dict]:
+                   orientation: str = DEFAULT_ORIENTATION,
+                   on_progress: Callable[[str], None] | None = None) -> list[dict]:
     with open(spreads_path, encoding="utf-8") as f:
         spreads = {s["spread"]: s for s in json.load(f)}
     geometry = get_geometry(size, orientation)
 
     results = []
-    for n in sorted(spreads):
+    progress = (
+        ProgressReporter("PDF preflight", len(spreads), "spreads", on_progress=on_progress)
+        if on_progress is not None else None
+    )
+    for i, n in enumerate(sorted(spreads), 1):
         spread = spreads[n]
         image_path = os.path.join(rendered_dir, f"spread_{n:03d}_{spread['layout']}.jpg")
         if not os.path.exists(image_path):
             results.append({"path": image_path, "ok": False, "issues": ["rendered file missing"]})
+            if progress:
+                progress.update(i)
             continue
         results.append(preflight_check(image_path, geometry))
+        if progress:
+            progress.update(i)
     return results
 
 
 def export_pdf(rendered_dir: str, spreads_path: str, out_pdf: str, skip_failed: bool = False,
-                size: str = DEFAULT_SIZE, orientation: str = DEFAULT_ORIENTATION) -> None:
+                size: str = DEFAULT_SIZE, orientation: str = DEFAULT_ORIENTATION,
+                preflight_results: list[dict] | None = None,
+                on_progress: Callable[[str], None] | None = None) -> None:
     with open(spreads_path, encoding="utf-8") as f:
         spreads = {s["spread"]: s for s in json.load(f)}
 
-    preflight = {r["path"]: r for r in run_preflight(rendered_dir, spreads_path, size, orientation)}
+    results = preflight_results
+    if results is None:
+        results = run_preflight(
+            rendered_dir, spreads_path, size, orientation, on_progress=on_progress
+        )
+    preflight = {r["path"]: r for r in results}
     failed = [r for r in preflight.values() if not r["ok"]]
     if failed and not skip_failed:
         print(f"Preflight failed for {len(failed)} spread(s):")
@@ -77,22 +95,29 @@ def export_pdf(rendered_dir: str, spreads_path: str, out_pdf: str, skip_failed: 
         raise SystemExit("Preflight check failed. Fix the issues above, or pass --skip-failed to export anyway.")
 
     pages = []
-    for n in sorted(spreads):
+    progress = ProgressReporter("Preparing PDF pages", len(spreads), "pages", on_progress=on_progress)
+    skipped = 0
+    for i, n in enumerate(sorted(spreads), 1):
         spread = spreads[n]
         image_path = os.path.join(rendered_dir, f"spread_{n:03d}_{spread['layout']}.jpg")
         result = preflight.get(image_path)
         if result and not result["ok"]:
             print(f"Skipping spread {n} due to preflight issues: {'; '.join(result['issues'])}")
+            skipped += 1
+            progress.update(i, f"{len(pages)} pages ready, {skipped} skipped")
             continue
         pages.append(Image.open(image_path).convert("RGB"))
+        progress.update(i, f"{len(pages)} pages ready, {skipped} skipped")
 
     if not pages:
         raise SystemExit("No spreads passed preflight; nothing to export.")
 
     os.makedirs(os.path.dirname(out_pdf) or ".", exist_ok=True)
+    write_progress = ProgressReporter("Writing PDF", 1, "file", on_progress=on_progress)
     pages[0].save(out_pdf, "PDF", save_all=True, append_images=pages[1:], resolution=300.0)
     for p in pages:
         p.close()
+    write_progress.update(1)
     print(f"Exported {len(pages)} spreads to {out_pdf}")
 
 

@@ -8,7 +8,7 @@ run on a private localhost-only port in a background thread; this module's own s
 the only one bound to a port the user actually navigates to, and reverse-proxies each
 request to the right internal server by path prefix.
 
-The Qwen3-VL model itself is never started here -- it only ever starts on demand, either
+The Qwen-VL model itself is never started here -- it only ever starts on demand, either
 when the pipeline reaches the Qwen stage (`project_app`'s existing subprocess-per-stage
 design) or when the spread editor's chat is first used (`spread_editor_app`'s lazy
 `start_server()` call) -- launching this app does not load any AI model.

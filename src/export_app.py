@@ -91,15 +91,25 @@ form.config input[type=text]{flex:1;min-width:220px;}
   (database + exports folder: spreads, crops, rendered pages) is cleared automatically so you can start
   the next project fresh. Your source photo folder is never touched.</p>
   <button id="exportBtn" class="btn btn-primary" {'disabled' if not can_export else ''}>Export PDF&hellip;</button>
-  <span id="exportStatus"></span>
+  <span id="exportStatus" aria-live="polite"></span>
 </div>"""
+    progress_path = f"{mount}/progress" if mount else "/export/progress"
     extra_script = ("""
 const btn = document.getElementById('exportBtn');
 if (btn) {
   btn.addEventListener('click', () => {
     btn.disabled = true;
     document.getElementById('exportStatus').textContent = 'Choose a destination folder in the dialog...';
+    const progressUrl = '""" + progress_path + """';
+    const progressTimer = setInterval(() => {
+      fetch(progressUrl).then(r => r.json()).then(data => {
+        if (data.running && data.message) {
+          document.getElementById('exportStatus').textContent = data.message;
+        }
+      }).catch(() => {});
+    }, 1000);
     fetch('""" + mount + """/export', {method: 'POST'}).then(r => r.json()).then(data => {
+      clearInterval(progressTimer);
       if (data.cancelled) {
         document.getElementById('exportStatus').textContent = '';
         btn.disabled = false;
@@ -114,6 +124,7 @@ if (btn) {
       document.getElementById('exportStatus').textContent = 'Failed: ' + data.error;
       btn.disabled = false;
     }).catch(() => {
+      clearInterval(progressTimer);
       document.getElementById('exportStatus').textContent = 'Export failed (network error).';
       btn.disabled = false;
     });
@@ -137,6 +148,17 @@ def make_handler(rendered_dir: str, spreads_path: str, db_path: str, exports_dir
         return (size.get("orientation") or DEFAULT_ORIENTATION) if isinstance(size, dict) else DEFAULT_ORIENTATION
 
     lock = threading.Lock()
+    progress_lock = threading.Lock()
+    progress_state = {"running": False, "message": ""}
+
+    def _set_progress(message: str, running: bool = True) -> None:
+        with progress_lock:
+            progress_state["message"] = message
+            progress_state["running"] = running
+
+    def _get_progress() -> dict:
+        with progress_lock:
+            return dict(progress_state)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
@@ -150,6 +172,9 @@ def make_handler(rendered_dir: str, spreads_path: str, db_path: str, exports_dir
             self.wfile.write(body)
 
         def do_GET(self):
+            if self.path in ("/progress", "/export/progress"):
+                self._send_json(json.dumps(_get_progress()).encode("utf-8"))
+                return
             if self.path == "/" or self.path == "":
                 body = _render_index(rendered_dir, spreads_path, _size(), _orientation(), style, mount, None)
                 self.send_response(200)
@@ -169,6 +194,7 @@ def make_handler(rendered_dir: str, spreads_path: str, db_path: str, exports_dir
 
             with lock:
                 try:
+                    _set_progress("Choose a destination for the PDF...")
                     # Single native "Save As" dialog, per user request (2026-09-01): pick
                     # location AND filename in one step, no separate "choose folder" step
                     # and no auto-generated name forced on the user.
@@ -186,12 +212,16 @@ def make_handler(rendered_dir: str, spreads_path: str, db_path: str, exports_dir
                     except Exception:
                         out_pdf = ""
                     if not out_pdf:
+                        _set_progress("", False)
                         self._send_json(json.dumps({"cancelled": True}).encode("utf-8"))
                         return
                     os.makedirs(os.path.dirname(out_pdf) or ".", exist_ok=True)
                     current_size = _size()
                     current_orientation = _orientation()
-                    results = run_preflight(rendered_dir, spreads_path, current_size, current_orientation)
+                    results = run_preflight(
+                        rendered_dir, spreads_path, current_size, current_orientation,
+                        on_progress=_set_progress,
+                    )
                     failed = [r for r in results if not r.get("ok")]
                     if failed:
                         # Most common cause: the rendered spreads were produced at a
@@ -206,7 +236,8 @@ def make_handler(rendered_dir: str, spreads_path: str, db_path: str, exports_dir
                             "Re-run Render on the Spread Editor screen at the current print size/orientation, then export again."
                         )
                     export_pdf(rendered_dir, spreads_path, out_pdf, skip_failed=False,
-                               size=current_size, orientation=current_orientation)
+                               size=current_size, orientation=current_orientation,
+                               preflight_results=results, on_progress=_set_progress)
                     # Export succeeded and the PDF is safely outside exports_dir now -- clear
                     # the working project data (DB + exports/ folder: spreads.json,
                     # crops.json, rendered_spreads/) so the next project starts fresh, per
@@ -221,8 +252,10 @@ def make_handler(rendered_dir: str, spreads_path: str, db_path: str, exports_dir
                     if isinstance(size, dict):
                         size["size"] = ""
                         size["orientation"] = "landscape"
+                    _set_progress("Export complete", False)
                     resp = {"ok": True, "pages": len(results), "out": out_pdf}
                 except Exception as e:
+                    _set_progress("", False)
                     resp = {"ok": False, "error": str(e)}
             self._send_json(json.dumps(resp).encode("utf-8"))
 

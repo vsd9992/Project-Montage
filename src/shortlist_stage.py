@@ -13,6 +13,7 @@ import argparse
 from collections import defaultdict
 
 from db import connect
+from progress import ProgressReporter
 
 
 def compute_selection_scores(conn) -> None:
@@ -21,10 +22,12 @@ def compute_selection_scores(conn) -> None:
         "SELECT file_hash, quality_score, album_value FROM photos "
         "WHERE quality_score IS NOT NULL AND album_value IS NOT NULL"
     ).fetchall()
-    for file_hash, quality, album_value in rows:
+    progress = ProgressReporter("Computing selection scores", len(rows))
+    for i, (file_hash, quality, album_value) in enumerate(rows, 1):
         # quality_score is already 0-100ish; album_value is 1-10 -> scale to 0-100
         score = quality * 0.4 + (album_value * 10) * 0.6
         cur.execute("UPDATE photos SET selection_score = ? WHERE file_hash = ?", (score, file_hash))
+        progress.update(i)
     conn.commit()
     print(f"Computed selection_score for {len(rows)} candidates")
 
@@ -43,8 +46,10 @@ def build_shortlist(conn, target_count: int) -> list[tuple]:
     total = len(all_candidates)
 
     by_tag = defaultdict(list)
-    for row in all_candidates:
+    progress = ProgressReporter("Grouping shortlist candidates", total)
+    for i, row in enumerate(all_candidates, 1):
         by_tag[row[1] or "unclassified"].append(row)
+        progress.update(i)
 
     quotas = {tag: max(1, round(target_count * len(rows) / total)) for tag, rows in by_tag.items()}
 
@@ -74,8 +79,10 @@ def build_storyboard(shortlist: list[tuple]) -> list[tuple[str, list[tuple]]]:
     """Group by event_tag, order groups by each group's earliest datetime, order photos
     within a group chronologically."""
     groups = defaultdict(list)
-    for row in shortlist:
+    progress = ProgressReporter("Building storyboard", len(shortlist))
+    for i, row in enumerate(shortlist, 1):
         groups[row[1] or "unclassified"].append(row)
+        progress.update(i)
 
     for tag in groups:
         groups[tag].sort(key=lambda r: r[2] or "")

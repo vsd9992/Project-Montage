@@ -12,6 +12,7 @@ from pathlib import Path
 from PIL import ExifTags, Image
 
 from db import connect
+from progress import ProgressReporter
 
 GPS_TAGS = {v: k for k, v in ExifTags.GPSTAGS.items()}
 EXIF_TAGS = {v: k for k, v in ExifTags.TAGS.items()}
@@ -78,29 +79,29 @@ def import_directory(src_dir: str, db_path: str) -> None:
     print(f"{len(existing)} already imported, skipping those")
 
     imported = 0
+    progress = ProgressReporter("Import", len(files))
     for i, path in enumerate(files, 1):
         file_hash = sha256_file(path)
-        if file_hash in existing:
-            continue
-        meta = read_metadata(path)
-        cur.execute(
-            """
-            INSERT INTO photos (
-                file_hash, path, filename, file_size, width, height, orientation,
-                datetime_orig, camera_make, camera_model, gps_lat, gps_lon
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                file_hash, str(path.resolve()), path.name, path.stat().st_size,
-                meta["width"], meta["height"], meta["orientation"],
-                meta["datetime_orig"], meta["camera_make"], meta["camera_model"],
-                meta["gps_lat"], meta["gps_lon"],
-            ),
-        )
-        imported += 1
+        if file_hash not in existing:
+            meta = read_metadata(path)
+            cur.execute(
+                """
+                INSERT INTO photos (
+                    file_hash, path, filename, file_size, width, height, orientation,
+                    datetime_orig, camera_make, camera_model, gps_lat, gps_lon
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    file_hash, str(path.resolve()), path.name, path.stat().st_size,
+                    meta["width"], meta["height"], meta["orientation"],
+                    meta["datetime_orig"], meta["camera_make"], meta["camera_model"],
+                    meta["gps_lat"], meta["gps_lon"],
+                ),
+            )
+            imported += 1
+        progress.update(i, f"{imported} newly imported, {i - imported} already present")
         if i % 50 == 0 or i == len(files):
             conn.commit()
-            print(f"  {i}/{len(files)} scanned, {imported} newly imported")
 
     conn.commit()
     total = cur.execute("SELECT COUNT(*) FROM photos").fetchone()[0]

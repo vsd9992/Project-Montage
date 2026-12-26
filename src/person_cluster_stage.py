@@ -17,6 +17,7 @@ import argparse
 import numpy as np
 
 from db import connect
+from progress import ProgressReporter
 
 SIMILARITY_THRESHOLD = 0.45  # cosine similarity; InsightFace buffalo_l same-person pairs typically score higher
 
@@ -24,12 +25,14 @@ SIMILARITY_THRESHOLD = 0.45  # cosine similarity; InsightFace buffalo_l same-per
 def _load_embeddings(conn) -> list[tuple[int, np.ndarray]]:
     rows = conn.execute("SELECT id, embedding FROM faces WHERE person_id IS NULL").fetchall()
     out = []
-    for face_id, blob in rows:
+    progress = ProgressReporter("Loading face embeddings", len(rows), "faces")
+    for i, (face_id, blob) in enumerate(rows, 1):
         vec = np.frombuffer(blob, dtype=np.float32)
         norm = np.linalg.norm(vec)
         if norm > 0:
             vec = vec / norm
         out.append((face_id, vec))
+        progress.update(i)
     return out
 
 
@@ -38,8 +41,9 @@ def cluster_faces(embeddings: list[tuple[int, np.ndarray]], threshold: float = S
     centroid it's similar enough to, else starts a new one. Returns {face_id: cluster_idx}."""
     clusters: list[dict] = []  # each: {"centroid": np.ndarray, "count": int, "members": [face_id]}
     assignment: dict[int, int] = {}
+    progress = ProgressReporter("Clustering faces", len(embeddings), "faces")
 
-    for face_id, vec in embeddings:
+    for i, (face_id, vec) in enumerate(embeddings, 1):
         best_idx, best_sim = None, -1.0
         for idx, c in enumerate(clusters):
             sim = float(np.dot(vec, c["centroid"]))
@@ -55,6 +59,7 @@ def cluster_faces(embeddings: list[tuple[int, np.ndarray]], threshold: float = S
         else:
             clusters.append({"centroid": vec.copy(), "count": 1, "members": [face_id]})
             assignment[face_id] = len(clusters) - 1
+        progress.update(i)
 
     return assignment, clusters
 
@@ -76,12 +81,15 @@ def run(db_path: str, min_cluster_size: int = 1) -> None:
         idx_to_person_id[cluster_idx] = cur.lastrowid
 
     updated = 0
-    for face_id, cluster_idx in assignment.items():
+    progress = ProgressReporter("Saving face clusters", len(assignment), "faces")
+    for i, (face_id, cluster_idx) in enumerate(assignment.items(), 1):
         person_id = idx_to_person_id.get(cluster_idx)
         if person_id is None:
+            progress.update(i, f"{updated} assigned")
             continue  # singleton cluster below min_cluster_size, left unclustered
         conn.execute("UPDATE faces SET person_id = ? WHERE id = ?", (person_id, face_id))
         updated += 1
+        progress.update(i, f"{updated} assigned")
 
     conn.commit()
 

@@ -49,7 +49,7 @@ STAGES = [
      "needs_source_dir": True, "extra_args": []},
     {"key": "burst", "label": "Burst / duplicate detection", "script": "burst_stage.py"},
     {"key": "quality", "label": "Quality scoring", "script": "quality_stage.py"},
-    {"key": "qwen", "label": "Qwen3-VL understanding", "script": "qwen_stage.py"},
+    {"key": "qwen", "label": "Qwen2.5-VL understanding", "script": "qwen_stage.py"},
     {"key": "shortlist", "label": "Shortlist", "script": "shortlist_stage.py"},
     {"key": "spread", "label": "Spread layout planning", "script": "spread_stage.py",
      "extra_args": ["--out", "{exports}/spreads.json"]},
@@ -236,6 +236,7 @@ STAGE_GROUP_CSS = """
 .stage{border:1px solid var(--border);border-radius:10px;padding:12px 16px;margin-bottom:8px;background:var(--bg-elev);}
 .stage-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}
 .stage-head strong{flex:1;min-width:120px;font-size:13.5px;}
+.stage-progress{font-size:11.5px;color:var(--text-faint);margin-top:4px;font-variant-numeric:tabular-nums;}
 .badge{font-size:11px;padding:3px 9px;border-radius:999px;text-transform:uppercase;font-weight:700;letter-spacing:.03em;}
 .badge.idle{background:var(--bg-elev-2);color:var(--text-faint);}
 .badge.running{background:var(--royal-soft);color:var(--royal);}
@@ -304,6 +305,7 @@ function pollStageGroup() {
       const key = el.dataset.key;
       const job = jobs[key];
       const badgeEl = el.querySelector('[data-badge]');
+      const progressEl = el.querySelector('[data-progress]');
       const logEl = el.querySelector('[data-log]');
       let badge = 'idle';
       if (job) {
@@ -311,10 +313,16 @@ function pollStageGroup() {
         else if (job.interrupted) badge = 'paused';
         else if (job.returncode === 0) badge = 'ok';
         else if (job.returncode !== null) badge = 'failed';
+        const progressLine = (job.lines || []).slice().reverse()
+          .find(line => line.startsWith('PROGRESS | '));
+        if (progressEl) progressEl.textContent =
+          progressLine ? progressLine.slice('PROGRESS | '.length) : '';
         if (job.lines && job.lines.length) {
           logEl.textContent = job.lines.join('\\n');
           if (el.dataset.detailsOpen === '1') { logEl.classList.add('show'); logEl.scrollTop = logEl.scrollHeight; }
         }
+      } else if (progressEl) {
+        progressEl.textContent = '';
       }
       badgeEl.textContent = badge;
       badgeEl.className = 'badge ' + badge;
@@ -376,6 +384,7 @@ def stage_group_html(keys: list[str], title: str = "Pipeline stages") -> str:
             <strong>{html.escape(stage['label'])}</strong>
             <a href="#" class="details-toggle" data-details-toggle style="font-size:11.5px;color:var(--text-faint);">Details</a>
           </div>
+          <div class="stage-progress" data-progress></div>
           <pre class="log" data-log></pre>
         </div>""")
     keys_attr = html.escape(",".join(keys))

@@ -2,7 +2,7 @@
 
 Converts a natural-language instruction about one spread ("give the bride portrait more
 prominence", "these two look repetitive") into a small set of structured operations, via
-Qwen3-VL, restricted to what the Phase 3 spread editor already knows how to execute:
+Qwen-VL, restricted to what the Phase 3 spread editor already knows how to execute:
 swapping a slot's photo for another same-event candidate. The model never touches pixels
 directly (idea §18) and is only ever shown filenames that actually exist for this spread/
 event, so it cannot hallucinate an operation the editor can't apply.

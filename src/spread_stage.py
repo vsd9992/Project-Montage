@@ -15,6 +15,7 @@ import json
 from collections import defaultdict
 
 from db import connect
+from progress import ProgressReporter
 from shortlist_stage import build_shortlist, build_storyboard, compute_selection_scores
 
 # EXIF orientation tags where the stored width/height are swapped relative to display.
@@ -119,9 +120,17 @@ def build_spread_plan(event_tag: str, spread_number: int, chunk: list[tuple], or
 def build_spreads(storyboard: list[tuple[str, list[tuple]]], orientations: dict[str, str]) -> list[dict]:
     spreads = []
     spread_number = 1
+    total_photos = sum(len(photos) for _, photos in storyboard)
+    progress = ProgressReporter("Planning spread layouts", total_photos)
+    photos_assigned = 0
     for event_tag, photos in storyboard:
         for chunk in chunk_section(photos):
             spreads.append(build_spread_plan(event_tag, spread_number, chunk, orientations))
+            photos_assigned += len(chunk)
+            progress.update(
+                photos_assigned,
+                f"{len(spreads)} spreads planned",
+            )
             spread_number += 1
     return spreads
 
@@ -129,11 +138,13 @@ def build_spreads(storyboard: list[tuple[str, list[tuple]]], orientations: dict[
 def load_orientations(conn, filenames: list[str]) -> dict[str, str]:
     cur = conn.cursor()
     result = {}
-    for filename in filenames:
+    progress = ProgressReporter("Preparing spread photos", len(filenames))
+    for i, filename in enumerate(filenames, 1):
         row = cur.execute(
             "SELECT width, height, orientation FROM photos WHERE filename = ?", (filename,)
         ).fetchone()
         result[filename] = effective_orientation(*row) if row else "landscape"
+        progress.update(i)
     return result
 
 

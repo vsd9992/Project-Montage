@@ -28,6 +28,7 @@ import numpy as np
 
 from db import connect
 from layout_geometry import DEFAULT_ORIENTATION, DEFAULT_SIZE, get_geometry
+from progress import ProgressReporter
 
 FACE_MARGIN_FRAC = 0.35  # padding added around the subject bbox before fitting aspect ratio
 SALIENCY_ENERGY_FRACTION = 0.6  # fraction of total gradient energy the saliency bbox must contain
@@ -160,12 +161,20 @@ def run(db_path: str, spreads_path: str, out_path: str, size: str = DEFAULT_SIZE
     geometry = get_geometry(size, orientation)
     conn = connect(db_path)
     results = []
-    for spread in spreads:
+    total_crops = sum(len(spread["slots"]) for spread in spreads)
+    progress = ProgressReporter("Computing crops", total_crops, "photo crops")
+    crops_processed = 0
+    for spread_index, spread in enumerate(spreads, 1):
         aspects = geometry.slot_aspect_ratios(spread["layout"])
         crops = {}
         for slot, info in spread["slots"].items():
             target_aspect = aspects.get(slot, 1.33)
             crops[slot] = compute_crop(conn, info["filename"], target_aspect)
+            crops_processed += 1
+            progress.update(
+                crops_processed,
+                f"spread {spread_index}/{len(spreads)}",
+            )
         results.append({"spread": spread["spread"], "event": spread["event"],
                          "layout": spread["layout"], "crops": crops})
     conn.close()

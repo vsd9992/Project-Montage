@@ -14,6 +14,7 @@ import numpy as np
 from insightface.app import FaceAnalysis
 
 from db import connect
+from progress import ProgressReporter
 
 _app = None
 
@@ -61,18 +62,29 @@ def run(db_path: str, spreads_path: str) -> None:
         ).fetchall()
     }
 
-    app = get_app()
-    processed = detected = 0
+    pending = []
+    already_processed = missing = 0
     for filename in filenames:
         row = cur.execute(
             "SELECT file_hash, path FROM photos WHERE filename = ?", (filename,)
         ).fetchone()
         if not row:
+            missing += 1
             continue
         file_hash, path = row
         if file_hash in already_done:
+            already_processed += 1
             continue
+        pending.append((file_hash, path))
 
+    print(
+        f"Face detection: {len(pending)} photos to process, "
+        f"{already_processed} already processed, {missing} missing from database"
+    )
+    progress = ProgressReporter("Face detection", len(pending))
+    app = get_app()
+    processed = detected = 0
+    for processed, (file_hash, path) in enumerate(pending, 1):
         faces = detect_faces_for_photo(app, path)
         for f in faces:
             x1, y1, x2, y2 = f["bbox"]
@@ -81,15 +93,14 @@ def run(db_path: str, spreads_path: str) -> None:
                 "VALUES (?, ?, ?, ?, ?, ?)",
                 (file_hash, x1, y1, x2, y2, f["embedding"]),
             )
-        processed += 1
         detected += len(faces)
+        progress.update(processed, f"{detected} faces detected")
         if processed % 20 == 0:
             conn.commit()
-            print(f"  {processed}/{len(filenames)} photos processed, {detected} faces so far")
 
     conn.commit()
     conn.close()
-    print(f"Done: {processed} photos processed ({len(filenames) - processed} already had faces), "
+    print(f"Done: {processed} photos processed ({already_processed} already had faces), "
           f"{detected} faces detected")
 
 

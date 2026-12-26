@@ -1,4 +1,4 @@
-"""Qwen3-VL stage: scene/event understanding + album-value judgement (idea §6, §8).
+"""Qwen2.5-VL stage: scene/event understanding + album-value judgement (idea §6, §8).
 
 Only runs on a *bounded candidate set* -- the best-quality photo per burst/moment, plus
 every singleton -- not all 1848 photos. This is the expensive VLM stage; the whole point
@@ -23,20 +23,24 @@ import requests
 from PIL import Image
 
 from db import connect
+from progress import ProgressReporter
 
-# Portable by default (relative to the repo checkout, models/ excluded from git -- see
-# README's "Models" section for download links); override any of these with an env var if
-# your models live elsewhere.
+# Override these paths with environment variables if your models or llama.cpp build live
+# elsewhere.
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LLAMA_SERVER = os.environ.get(
-    "ALBUM_STUDIO_LLAMA_SERVER", str(REPO_ROOT / "models" / "llama-cpp" / "server" / "llama-server.exe")
+    "ALBUM_STUDIO_LLAMA_SERVER", r"E:\Repository\llama.cpp\build-cuda\bin\Release\llama-server.exe"
 )
 MODEL_PATH = os.environ.get(
-    "ALBUM_STUDIO_QWEN_MODEL", str(REPO_ROOT / "models" / "qwen3-vl" / "Qwen3VL-8B-Instruct-Q4_K_M.gguf")
+    "ALBUM_STUDIO_QWEN_MODEL",
+    r"E:\models\Qwen2.5-VL-3B-Instruct-mmproj-f16.gguf\Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf",
 )
 MMPROJ_PATH = os.environ.get(
-    "ALBUM_STUDIO_QWEN_MMPROJ", str(REPO_ROOT / "models" / "qwen3-vl" / "mmproj-Qwen3VL-8B-Instruct-Q8_0.gguf")
+    "ALBUM_STUDIO_QWEN_MMPROJ",
+    r"E:\models\Qwen2.5-VL-3B-Instruct-mmproj-f16.gguf\Qwen2.5-VL-3B-Instruct-mmproj-f16.gguf",
 )
+CONTEXT_SIZE = os.environ.get("ALBUM_STUDIO_QWEN_CONTEXT_SIZE", "2048")
+GPU_LAYERS = os.environ.get("ALBUM_STUDIO_QWEN_GPU_LAYERS", "12")
 PORT = 8090
 BASE_URL = f"http://127.0.0.1:{PORT}"
 MAX_IMAGE_DIM = 1024  # downscale before sending -- full 5760x3840 originals are unnecessary
@@ -85,11 +89,29 @@ def select_candidates(conn) -> list[tuple[str, str]]:
 
 
 def start_server() -> subprocess.Popen:
+    required_files = (
+        (LLAMA_SERVER, "ALBUM_STUDIO_LLAMA_SERVER"),
+        (MODEL_PATH, "ALBUM_STUDIO_QWEN_MODEL"),
+        (MMPROJ_PATH, "ALBUM_STUDIO_QWEN_MMPROJ"),
+    )
+    for path, setting in required_files:
+        if not Path(path).is_file():
+            raise FileNotFoundError(f"Required file not found: {path} (configure {setting})")
+
     proc = subprocess.Popen(
-        [LLAMA_SERVER, "-m", MODEL_PATH, "--mmproj", MMPROJ_PATH, "-ngl", "99", "--port", str(PORT)],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        [
+            LLAMA_SERVER, "-m", MODEL_PATH, "--mmproj", MMPROJ_PATH,
+            "-ngl", GPU_LAYERS, "--ctx-size", CONTEXT_SIZE, "--port", str(PORT),
+        ],
+        stdout=subprocess.DEVNULL,
     )
     for _ in range(60):
+        return_code = proc.poll()
+        if return_code is not None:
+            raise RuntimeError(
+                f"llama-server exited during startup with code {return_code}; "
+                "see llama-server output above"
+            )
         try:
             r = requests.get(f"{BASE_URL}/health", timeout=2)
             if r.status_code == 200 and r.json().get("status") == "ok":
@@ -162,6 +184,7 @@ def run(db_path: str, limit: int | None) -> None:
         candidates = candidates[:limit]
         print(f"Limiting this run to {len(candidates)} candidates")
 
+    progress = ProgressReporter("Qwen analysis", len(candidates))
     if not candidates:
         conn.close()
         return
@@ -179,10 +202,12 @@ def run(db_path: str, limit: int | None) -> None:
             except Exception as e:
                 print(f"  [{i}/{len(candidates)}] error on {path}: {e}")
                 failed += 1
+                progress.update(i, f"{ok} analyzed, {failed} failed")
                 continue
             if result is None:
                 print(f"  [{i}/{len(candidates)}] could not parse response for {path}")
                 failed += 1
+                progress.update(i, f"{ok} analyzed, {failed} failed")
                 continue
             cur.execute(
                 "UPDATE photos SET event_tag = ?, album_value = ?, ai_description = ? "
@@ -190,9 +215,9 @@ def run(db_path: str, limit: int | None) -> None:
                 (result.get("event_tag"), result.get("album_value"), result.get("description"), file_hash),
             )
             ok += 1
+            progress.update(i, f"{ok} analyzed, {failed} failed")
             if i % 10 == 0 or i == len(candidates):
                 conn.commit()
-                print(f"  [{i}/{len(candidates)}] ok={ok} failed={failed}")
     finally:
         conn.commit()
         print("Stopping llama-server...")
@@ -203,7 +228,7 @@ def run(db_path: str, limit: int | None) -> None:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Qwen3-VL scene/event/album-value stage")
+    parser = argparse.ArgumentParser(description="Qwen2.5-VL scene/event/album-value stage")
     parser.add_argument("--db", default="cache/project.db", help="SQLite DB path")
     parser.add_argument("--limit", type=int, default=None, help="Only process N candidates (for testing)")
     args = parser.parse_args()
